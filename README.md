@@ -116,6 +116,24 @@ The local environment uses the `docker-compose.override.yml` file to enable hot-
     * Any changes you make to the Go source code (`.go` files) in the `/swerve` directory will automatically trigger a recompile and restart of the application.
     * Any changes to your redirect rules (`.csv` files) in the `/redirects` directory will also trigger an automatic restart.
 
+## Running Tests
+
+The project includes a comprehensive test suite covering rule parsing, redirect logic (including weighting and query strings), and health checks.
+
+To run the tests locally, you need [Go](https://go.dev/doc/install) installed.
+
+1. **Navigate to the application directory:**
+    ```bash
+    cd swerve
+    ```
+
+2. **Run all tests:**
+    ```bash
+    go test -v .
+    ```
+
+The tests use the standard Go testing toolchain and `net/http/httptest` to simulate HTTP requests and verify redirection behavior.
+
 ## Configuration
 
 
