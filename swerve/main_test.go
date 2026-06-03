@@ -243,3 +243,78 @@ func TestHealthCheckHandler(t *testing.T) {
 		t.Errorf("handler returned unexpected body: got %v want %v", rr.Body.String(), expected)
 	}
 }
+
+func TestMultiHopRedirects(t *testing.T) {
+	// Setup test data for multi-hop
+	csvData := `source_host,match_type,source_path_or_regex,target_url_format,status_code,weight
+hop1.com,exact,/start,http://hop2.com/middle,302,10
+hop2.com,exact,/middle,https://final.com/end,301,10
+loop1.com,exact,/a,http://loop1.com/b,302,10
+loop1.com,exact,/b,http://loop1.com/a,302,10
+mixed.com,regex,^/old/(.*),http://hop1.com/start,302,10
+`
+	reader := strings.NewReader(csvData)
+	rules, _, err := parseRules(reader, "multihop.csv")
+	if err != nil {
+		t.Fatalf("Failed to parse rules: %v", err)
+	}
+
+	// Set the global redirectMap
+	mapMutex.Lock()
+	redirectMap = rules
+	mapMutex.Unlock()
+
+	tests := []struct {
+		name           string
+		host           string
+		requestURI     string
+		expectedStatus int
+		expectedTarget string
+		expectedHops   int
+	}{
+		{
+			name:           "Two-Hop Resolution",
+			host:           "hop1.com",
+			requestURI:     "/start",
+			expectedStatus: http.StatusMovedPermanently, // hop2.com rule is 301
+			expectedTarget: "https://final.com/end",
+			expectedHops:   2,
+		},
+		{
+			name:           "Mixed Regex and Multi-Hop",
+			host:           "mixed.com",
+			requestURI:     "/old/anything",
+			expectedStatus: http.StatusMovedPermanently,
+			expectedTarget: "https://final.com/end",
+			expectedHops:   3, // mixed -> hop1 -> hop2
+		},
+		{
+			name:           "Infinite Loop Prevention",
+			host:           "loop1.com",
+			requestURI:     "/a",
+			expectedStatus: http.StatusFound,
+			expectedTarget: "http://loop1.com/b", // Should stop after maxHops
+			// We don't strictly check target here since it depends on maxHops parity, 
+			// but we check it doesn't crash and returns a valid redirect.
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req, _ := http.NewRequest("GET", "http://"+tt.host+tt.requestURI, nil)
+			req.RequestURI = tt.requestURI
+			
+			rr := httptest.NewRecorder()
+			handler := http.HandlerFunc(redirectHandler)
+			handler.ServeHTTP(rr, req)
+
+			if rr.Code != tt.expectedStatus {
+				t.Errorf("handler returned wrong status code: got %v want %v", rr.Code, tt.expectedStatus)
+			}
+
+			if tt.expectedTarget != "" && rr.Header().Get("Location") != tt.expectedTarget {
+				t.Errorf("handler returned wrong location: got %v want %v", rr.Header().Get("Location"), tt.expectedTarget)
+			}
+		})
+	}
+}

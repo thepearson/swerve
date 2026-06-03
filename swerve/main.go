@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -243,25 +244,14 @@ func loadRules(opts Options) error {
 	return nil
 }
 
-// redirectHandler finds the highest-weighted matching rule and performs the redirect.
-func redirectHandler(w http.ResponseWriter, r *http.Request) {
-	host := r.Host
-	if i := strings.LastIndex(host, ":"); i != -1 {
-		host = host[:i]
-	}
-	
-	// Use RequestURI to include the query string in matching
-	requestURI := r.RequestURI
-	// Use r.URL.Path for the $path replacement
-	pathOnly := r.URL.Path
-
+// matchRule finds a matching redirect rule for a given host and URI.
+func matchRule(host, requestURI, pathOnly, rawQuery string) (string, *Redirect, bool) {
 	mapMutex.RLock()
 	rules, hostExists := redirectMap[host]
 	mapMutex.RUnlock()
 
 	if !hostExists {
-		http.NotFound(w, r)
-		return
+		return "", nil, false
 	}
 
 	for _, rule := range rules {
@@ -271,18 +261,18 @@ func redirectHandler(w http.ResponseWriter, r *http.Request) {
 			// First, try a direct match against the full path + query
 			if rule.SourcePathOrRegex == requestURI {
 				targetURL = rule.TargetURLFormat
-			} else if r.URL.RawQuery == "" {
+			} else if rawQuery == "" {
 				// If no query, fall back to trailing slash normalization (on path only)
 				normalizedRequestPath := pathOnly
 				if len(pathOnly) > 1 && strings.HasSuffix(pathOnly, "/") {
 					normalizedRequestPath = strings.TrimRight(pathOnly, "/")
 				}
-				
+
 				normalizedRulePath := rule.SourcePathOrRegex
 				if len(normalizedRulePath) > 1 && strings.HasSuffix(normalizedRulePath, "/") {
 					normalizedRulePath = strings.TrimRight(normalizedRulePath, "/")
 				}
-				
+
 				if normalizedRulePath == normalizedRequestPath {
 					targetURL = rule.TargetURLFormat
 				}
@@ -295,33 +285,101 @@ func redirectHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if targetURL != "" {
-			logData, _ := json.Marshal(map[string]interface{}{
-				"timestamp":     time.Now().UTC().Format(time.RFC3339),
-				"type":          "redirect",
-				"status":        "success",
-				"host":          host,
-				"request_uri":   requestURI, // Log the full request URI
-				"target":        targetURL,
-				"rule_host":     rule.SourceHost,
-				"rule_match":    rule.MatchType,
-				"rule_path":     rule.SourcePathOrRegex,
-				"rule_weight":   rule.Weight,
-			})
-			log.Println(string(logData))
-			http.Redirect(w, r, targetURL, rule.StatusCode)
-			return
+			return targetURL, &rule, true
 		}
+	}
+
+	return "", nil, false
+}
+
+// redirectHandler finds the highest-weighted matching rule and performs the redirect.
+func redirectHandler(w http.ResponseWriter, r *http.Request) {
+	host := r.Host
+	if i := strings.LastIndex(host, ":"); i != -1 {
+		host = host[:i]
+	}
+
+	requestURI := r.RequestURI
+	pathOnly := r.URL.Path
+	rawQuery := r.URL.RawQuery
+
+	// Perform the initial match
+	targetURL, rule, found := matchRule(host, requestURI, pathOnly, rawQuery)
+	if !found {
+		logData, _ := json.Marshal(map[string]interface{}{
+			"timestamp":   time.Now().UTC().Format(time.RFC3339),
+			"type":        "redirect",
+			"status":      "not_found",
+			"host":        host,
+			"request_uri": requestURI,
+		})
+		log.Println(string(logData))
+		http.NotFound(w, r)
+		return
+	}
+
+	// Resolve multi-hop redirects internally
+	finalTargetURL := targetURL
+	finalStatusCode := rule.StatusCode
+	firstRule := rule // Keep track of the first rule for logging
+	hops := 0
+	const maxHops = 10
+
+	for hops < maxHops {
+		parsedURL, err := url.Parse(finalTargetURL)
+		if err != nil || parsedURL.Host == "" {
+			// Not an absolute URL or unparseable, stop internal resolution
+			break
+		}
+
+		nextHost := parsedURL.Host
+		if i := strings.LastIndex(nextHost, ":"); i != -1 {
+			nextHost = nextHost[:i]
+		}
+
+		nextRequestURI := parsedURL.Path
+		if nextRequestURI == "" {
+			nextRequestURI = "/"
+		}
+		if parsedURL.RawQuery != "" {
+			nextRequestURI += "?" + parsedURL.RawQuery
+		}
+
+		nextPathOnly := parsedURL.Path
+		if nextPathOnly == "" {
+			nextPathOnly = "/"
+		}
+		nextRawQuery := parsedURL.RawQuery
+
+		nextTargetURL, nextRule, nextFound := matchRule(nextHost, nextRequestURI, nextPathOnly, nextRawQuery)
+		if !nextFound {
+			break
+		}
+
+		finalTargetURL = nextTargetURL
+		finalStatusCode = nextRule.StatusCode
+		hops++
+	}
+
+	if hops == maxHops {
+		log.Printf("WARNING: Max redirect hops (%d) reached for host=%s, request_uri=%s. Final target: %s", maxHops, host, requestURI, finalTargetURL)
 	}
 
 	logData, _ := json.Marshal(map[string]interface{}{
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 		"type":        "redirect",
-		"status":      "not_found",
+		"status":      "success",
 		"host":        host,
-		"request_uri": requestURI, // Log the full request URI
+		"request_uri": requestURI,
+		"target":      finalTargetURL,
+		"rule_host":   firstRule.SourceHost,
+		"rule_match":  firstRule.MatchType,
+		"rule_path":   firstRule.SourcePathOrRegex,
+		"rule_weight": firstRule.Weight,
+		"hops":        hops + 1,
 	})
 	log.Println(string(logData))
-	http.NotFound(w, r)
+	http.Redirect(w, r, finalTargetURL, finalStatusCode)
 }
 
 // healthCheckHandler serves the health check endpoint.
