@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"strings"
 	"testing"
@@ -318,3 +322,53 @@ mixed.com,regex,^/old/(.*),http://hop1.com/start,302,10
 		})
 	}
 }
+
+func TestRedirectLogging(t *testing.T) {
+	csvData := `source_host,match_type,source_path_or_regex,target_url_format,status_code,weight
+example.com,exact,/test,https://destination.com,301,10
+`
+	reader := strings.NewReader(csvData)
+	rules, _, err := parseRules(reader, "test.csv")
+	if err != nil {
+		t.Fatalf("Failed to parse rules: %v", err)
+	}
+
+	mapMutex.Lock()
+	redirectMap = rules
+	mapMutex.Unlock()
+
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	req, _ := http.NewRequest("GET", "http://example.com/test", nil)
+	req.RequestURI = "/test"
+	req.Header.Set("Referer", "https://referrer.example.com/source")
+	req.Header.Set("User-Agent", "TestAgent/1.0")
+
+	rr := httptest.NewRecorder()
+	handler := http.HandlerFunc(redirectHandler)
+	handler.ServeHTTP(rr, req)
+
+	logOutput := buf.String()
+
+	var logData map[string]interface{}
+	startIdx := strings.Index(logOutput, "{")
+	endIdx := strings.LastIndex(logOutput, "}")
+	if startIdx == -1 || endIdx == -1 || endIdx < startIdx {
+		t.Fatalf("Expected JSON log output, got: %s", logOutput)
+	}
+
+	if err := json.Unmarshal([]byte(logOutput[startIdx:endIdx+1]), &logData); err != nil {
+		t.Fatalf("Failed to unmarshal log JSON: %v", err)
+	}
+
+	if logData["referer"] != "https://referrer.example.com/source" {
+		t.Errorf("Expected referer 'https://referrer.example.com/source', got '%v'", logData["referer"])
+	}
+
+	if logData["user_agent"] != "TestAgent/1.0" {
+		t.Errorf("Expected user_agent 'TestAgent/1.0', got '%v'", logData["user_agent"])
+	}
+}
+

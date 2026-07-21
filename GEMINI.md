@@ -1,10 +1,10 @@
 # GEMINI.md - Swerve Project Context
 
 ## Project Overview
-Swerve is a high-performance URL redirection service built with Go (1.24) and designed to work alongside Traefik as an edge router. It allows managing thousands of redirect rules across multiple domains using simple CSV files as configuration.
+Swerve is a high-performance URL redirection service built with Go (1.25) and designed to work alongside Traefik as an edge router. It allows managing thousands of redirect rules across multiple domains using simple CSV files as configuration.
 
 ### Key Technologies
-- **Language:** Go 1.24
+- **Language:** Go 1.25
 - **Orchestration:** Docker & Docker Compose
 - **Edge Router:** Traefik v3.0
 - **Configuration:** CSV files (Local or S3)

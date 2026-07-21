@@ -312,6 +312,8 @@ func redirectHandler(w http.ResponseWriter, r *http.Request) {
 			"status":      "not_found",
 			"host":        host,
 			"request_uri": requestURI,
+			"referer":     r.Referer(),
+			"user_agent":  r.UserAgent(),
 		})
 		log.Println(string(logData))
 		http.NotFound(w, r)
@@ -377,6 +379,8 @@ func redirectHandler(w http.ResponseWriter, r *http.Request) {
 		"rule_path":   firstRule.SourcePathOrRegex,
 		"rule_weight": firstRule.Weight,
 		"hops":        hops + 1,
+		"referer":     r.Referer(),
+		"user_agent":  r.UserAgent(),
 	})
 	log.Println(string(logData))
 	http.Redirect(w, r, finalTargetURL, finalStatusCode)
